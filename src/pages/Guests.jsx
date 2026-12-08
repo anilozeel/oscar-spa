@@ -41,10 +41,34 @@ export default function Guests() {
   const g = guests.find((x) => x.id === detail) || null
   const history = g ? sales.filter((s) => norm(s.guest) === norm(g.name)) : []
 
+  // Tüm misafirleri (ad, telefon, ziyaret, harcama, son işlem) Excel/CSV olarak indir.
+  // Telefon ="..." ile yazılır: Excel baştaki 0'ı korur ve metin kabul eder.
+  const exportExcel = () => {
+    const q2 = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'
+    const rows = [...guests].sort((a, b) => norm(a.name).localeCompare(norm(b.name), 'tr'))
+    const head = ['Misafir', 'Telefon', 'Ziyaret', 'Toplam Harcama (TL)', 'Son İşlem', 'VIP']
+    const lines = [head.map(q2).join(';')]
+    for (const x of rows) {
+      const st = statFor(x)
+      const phone = x.phone ? '="' + String(x.phone).replace(/"/g, '') + '"' : ''
+      lines.push([q2(x.name), q2(phone), st.visits, st.spend || 0, q2(st.last || ''), x.vip ? 'Evet' : ''].join(';'))
+    }
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'oscar-spa-misafirler-' + new Date().toISOString().slice(0, 10) + '.csv'
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   return (
     <div className="page">
       <PageHead title="Misafirler (CRM)" sub="Misafir kayıtları, iletişim ve geçmiş işlemler."
-        action={<Button icon="plus" onClick={() => setAdd(true)}>Yeni Misafir</Button>} />
+        action={<div className="center gap-sm">
+          {guests.length > 0 && <Button variant="ghost" onClick={exportExcel}>Excel'e Aktar</Button>}
+          <Button icon="plus" onClick={() => setAdd(true)}>Yeni Misafir</Button>
+        </div>} />
 
       {guests.length === 0 ? (
         <Panel title="Misafirler">
