@@ -539,7 +539,7 @@ function EditAppt({ appt, store, onClose }) {
             {payBlocked && (
               <div className="small" style={{ marginTop: 12, padding: '11px 13px', borderRadius: 10, background: '#fbeaea', color: 'var(--danger)', fontWeight: 700, display: 'flex', gap: 9, alignItems: 'flex-start', border: '1px solid #f0c9c4' }}>
                 <Icon.info style={{ width: 17, height: 17, flex: 'none', marginTop: 1 }} />
-                <span>{CAMPAIGN_PAY_NOTE || 'Bu kampanya yalnızca Nakit veya Havale ile geçerlidir.'} Lütfen <b>Nakit</b> ya da <b>Havale</b> seçin.</span>
+                <span>{CAMPAIGN_PAY_NOTE || 'Bu kampanya yalnızca Nakit ile geçerlidir.'} Lütfen <b>Nakit</b> seçin.</span>
               </div>
             )}
             {payType === 'folio' && !payBlocked && (

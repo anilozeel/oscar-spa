@@ -74,15 +74,15 @@ export const services = [
   { id: 'm_sultan',  name: 'Sultan Masajı',     cat: 'Masaj', duration: 50, price: 4000, pkgPrice: 4400, hasPackage: true, roomTypes: ['vip','room'], commissionType: 'massage', icon: 'star', tag: '4 Hand' },
   { id: 'h_kese',    name: 'Kese & Köpük Hamam', cat: 'Hamam', duration: 30, price: 800, roomTypes: ['hammam'], commissionType: 'scrub', icon: 'drop' },
   { id: 'h_free',    name: 'Ücretsiz Hamam Kullanımı', cat: 'Hamam', duration: 60, price: 0, roomTypes: ['hammam'], commissionType: 'none', free: true, icon: 'drop' },
-  // Kampanyalı Paket — sabit 2000₺; ödeme tipi fark etmez (kart, nakit, havale, odaya yaz)
-  { id: 'camp_hamam', name: 'Kampanyalı Paket', cat: 'Kampanya', duration: 90, price: 2000, roomTypes: ['hammam', 'room'], commissionType: 'package', icon: 'star',
-    campaign: true, tag: 'Sabit 2000₺',
-    info: 'Sauna & buhar odası · 30 dk kese & köpük · 50 dk masaj · yüz maskesi · içecek ikramı' },
+  // Kampanyalı Paket — sabit 1.600₺; YALNIZCA NAKİT (havale, kredi kartı & odaya yazma kabul edilmez). 40 dk masaj + 30 dk kese & köpük = 70 dk
+  { id: 'camp_hamam', name: 'Kampanyalı Paket', cat: 'Kampanya', duration: 70, price: 1600, roomTypes: ['hammam', 'room'], commissionType: 'package', icon: 'star',
+    campaign: true, tag: 'Sabit 1.600₺',
+    info: '40 dk masaj · 30 dk kese & köpük (toplam 70 dk) · yalnızca nakit' },
 ]
 
-// Kampanyalı ürünlerde kabul edilen ödeme yöntemleri (kredi kartı & odaya yazma kabul edilmez)
-export const CAMPAIGN_PAY = ['cash', 'transfer']
-export const CAMPAIGN_PAY_NOTE = 'Bu kampanya yalnızca Nakit veya Havale ile geçerlidir. Kredi kartı ve odaya yazma kabul edilmez.'
+// Kampanyalı üründe kabul edilen ödeme yöntemi (YALNIZCA NAKİT — havale, kredi kartı & odaya yazma kabul edilmez)
+export const CAMPAIGN_PAY = ['cash']
+export const CAMPAIGN_PAY_NOTE = 'Bu kampanya yalnızca Nakit ile geçerlidir. Havale, kredi kartı ve odaya yazma kabul edilmez.'
 
 // Randevu açarken "müşteri gelince karar verecek" seçeneği (girişte belirlenir)
 export const UNDECIDED_SERVICE = {
