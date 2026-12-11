@@ -1,0 +1,28 @@
+name: Spa gunluk yedek (otomatik)
+
+# Her gun /spa/api.php?fn=backup cagirir -> sunucuda /spa/data/backups/ altina
+# o gunun snapshot'ini alir (tum veri + kullanicilar). Son 30 gun saklanir.
+# Uygulama kullanildiginda da otomatik yedek alinir (pull'da); bu is kapali
+# gunler icin guvenlik agidir. Anahtar sadece yedek tetikler, veri dondurmez.
+
+on:
+  schedule:
+    - cron: '17 1 * * *'   # her gun 01:17 UTC (TR 04:17) - dusuk trafik
+  workflow_dispatch:
+
+concurrency:
+  group: spa-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Yedek tetikle
+        run: |
+          echo "Yedek isteniyor..."
+          code=$(curl -s -o resp.json -w "%{http_code}" "https://www.oscarseasidehotel.com/spa/api.php?fn=backup&key=osp-bk-2026-x7q3f9")
+          echo "HTTP: $code"
+          cat resp.json; echo ""
+          grep -q '"ok":true' resp.json || { echo "YEDEK BASARISIZ"; exit 1; }
+          echo "Yedek tamam."
