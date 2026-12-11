@@ -66,7 +66,7 @@ export default function Settings() {
   const [elkBusy, setElkBusy] = useState(false)
   const [elkResendBusy, setElkResendBusy] = useState(false)
   // Elektra'ya gidememiş (bekleyen) peşin satış sayısı
-  const elkPending = (sales || []).filter((s) => s && Number(s.amount) > 0 && ['cash', 'card', 'transfer'].includes(s.payType) && (!s.elektra || (s.elektra.ok !== true && !s.elektra.skip))).length
+  const elkPending = (sales || []).filter((s) => s && Number(s.amount) > 0 && ['cash', 'card', 'transfer'].includes(s.payType) && s.elektra && s.elektra.pending === true && s.elektra.ok !== true).length
   const onElkResend = async () => {
     setElkResendBusy(true)
     try { await spaResendElektra() } finally { setElkResendBusy(false) }

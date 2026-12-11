@@ -418,8 +418,10 @@ export function StoreProvider({ children }) {
   // Elektra o an yavaş/kapalı olduysa ödemeler kaybolmaz; sonradan buradan gönderilir.
   const spaResendElektra = useCallback(async () => {
     const PM = { cash: 1, card: 1, transfer: 1 }
+    // SADECE açıkça başarısız olmuş (pending=true) yeni satışlar — eski/kurtarılan
+    // satışlar (elektra alanı yok) ASLA tekrar gönderilmez (Elektra'da mükerrer olmasın).
     const pend = (salesRef.current || []).filter((s) =>
-      s && Number(s.amount) > 0 && PM[s.payType] && (!s.elektra || (s.elektra.ok !== true && !s.elektra.skip)))
+      s && Number(s.amount) > 0 && PM[s.payType] && s.elektra && s.elektra.pending === true && s.elektra.ok !== true)
     if (!pend.length) { toast('Elektra: bekleyen satış yok — hepsi gönderilmiş ✅'); return { total: 0, sent: 0 } }
     toast(`Elektra: ${pend.length} bekleyen satış gönderiliyor…`)
     let sent = 0
