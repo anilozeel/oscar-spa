@@ -1,0 +1,55 @@
+name: FTP tarama (musteri verisi ara)
+
+# Tum FTP agacini listeler + veri dosyalarini indirip telefon paterni sayar.
+# Telefon NUMARALARI loga yazilmaz; sadece dosya + adet. Dosyalar artifact olur.
+on:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: lftp kur
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+      - name: Tum agaci listele
+        env:
+          H: ${{ secrets.FTP_SERVER }}
+          U: ${{ secrets.FTP_USERNAME }}
+          P: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          set +e
+          echo "=== FTP TAM AGAC ==="
+          lftp -u "$U","$P" "$H" -e "set ssl:verify-certificate no; set net:timeout 20; find /; bye" 2>&1 | tee tree.txt | head -2000
+          echo "=== toplam yol: $(wc -l < tree.txt) ==="
+      - name: Veri dosyalarini indir + telefon say
+        env:
+          H: ${{ secrets.FTP_SERVER }}
+          U: ${{ secrets.FTP_USERNAME }}
+          P: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          set +e
+          mkdir -p pulled
+          # veri gibi gorunen dosyalar
+          grep -iE '\.(json|csv|sql|txt|xls|xlsx|bak|gz|zip|db|sqlite)$' tree.txt | sed 's/\r//' > datafiles.txt
+          echo "indirilecek veri dosyasi: $(wc -l < datafiles.txt)"
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            safe=$(echo "$f" | tr '/ ' '__')
+            lftp -u "$U","$P" "$H" -e "set ssl:verify-certificate no; set net:timeout 20; get -O pulled \"$f\" -o \"pulled/$safe\"; bye" >/dev/null 2>&1
+          done < datafiles.txt
+          echo "=== TELEFON PATERNI SAYIMI (numara GOSTERILMEZ) ==="
+          for g in pulled/*; do
+            [ -f "$g" ] || continue
+            c=$(grep -aoE '(\+?90)?0?5[0-9]{9}' "$g" 2>/dev/null | wc -l)
+            u=$(grep -aoiE '"(phone|tel|telefon|gsm|cep)"' "$g" 2>/dev/null | wc -l)
+            sz=$(wc -c < "$g")
+            printf '%8sb  tel:%-4s  alan:%-4s  %s\n' "$sz" "$c" "$u" "$(basename "$g")"
+          done
+      - name: Artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ftp-data
+          path: |
+            tree.txt
+            pulled/
+          retention-days: 3
