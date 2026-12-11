@@ -10,9 +10,9 @@
 // (veriler yalnızca o cihazda tutulur, cihazlar arası paylaşım olmaz).
 // ---------------------------------------------------------------------------
 export const firebaseConfig = {
-  apiKey: 'AIzaSyAKcFtOSwyTftvU7wz5HOt5BeCSSIwYBeo',
+  apiKey: '',
   authDomain: 'oscar-spa-71823.firebaseapp.com',
-  projectId: 'oscar-spa-71823',
+  projectId: '',
   storageBucket: 'oscar-spa-71823.firebasestorage.app',
   messagingSenderId: '261608365338',
   appId: '1:261608365338:web:ec51a723787db92834a0a3',

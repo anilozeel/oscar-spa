@@ -3,12 +3,8 @@ import * as mock from '../data/mock.js'
 import { notifyAssignment } from '../lib/notify.js'
 import { sendTemplate, WA_TPL, WA_ENABLED } from '../lib/wa.js'
 import { postSpaElektra } from '../lib/elektra.js'
-import { FIREBASE_ENABLED, db, auth, functions } from '../lib/firebase.js'
-import { AUTH_EMAIL_SUFFIX } from '../lib/firebaseConfig.js'
-import { signUpAuthUser } from '../lib/authAdmin.js'
-import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, getDoc } from 'firebase/firestore'
-import { signInWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword } from 'firebase/auth'
-import { httpsCallable } from 'firebase/functions'
+// Firebase KALDIRILDI — giriş + veri artık kendi sunucumuzda (/spa/api.php; bkz. public/api.php).
+const FIREBASE_ENABLED = true // "sunucu modu": eski Firebase dallanmaları sunucu yolunu kullanır.
 
 const StoreCtx = createContext(null)
 export const useStore = () => useContext(StoreCtx)
@@ -23,13 +19,25 @@ const waDate = (d) => new Date((d || ymd()) + 'T00:00:00').toLocaleDateString('t
 // Firestore undefined kabul etmez — undefined alanları at
 const clean = (o) => { const r = {}; for (const k in o) if (o[k] !== undefined) r[k] = o[k]; return r }
 
-// --- Firestore yardımcıları (yalnızca Firebase aktifken) --------------------
-const fsSet = (coll, id, data) => setDoc(doc(db, coll, id), clean(data))
-const fsUpdate = (coll, id, patch) => updateDoc(doc(db, coll, id), clean(patch))
-// Birleştirerek yaz: belge yoksa oluşturur, varsa alanları günceller. updateDoc
-// "belge yok" diye patlamaz; ödeme gibi KRİTİK yazımlarda yarış durumuna dayanıklıdır.
-const fsSetMerge = (coll, id, patch) => setDoc(doc(db, coll, id), clean(patch), { merge: true })
-const fsDelete = (coll, id) => deleteDoc(doc(db, coll, id))
+// --- Sunucu arka ucu (kendi PHP'miz; aynı origin /spa/api.php) --------------
+const API = 'api.php'
+let TOKEN = ''
+try { TOKEN = localStorage.getItem('oscarspa.token') || '' } catch { /* no-op */ }
+const setToken = (t) => { TOKEN = t || ''; try { if (t) localStorage.setItem('oscarspa.token', t); else localStorage.removeItem('oscarspa.token') } catch { /* no-op */ } }
+const POST = (b) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })
+const srv = async (fn, opts = {}) => {
+  const o = { ...opts }; o.headers = { ...(o.headers || {}), 'X-Spa-Token': TOKEN }
+  const r = await fetch(API + '?fn=' + fn, o); return r.json()
+}
+// Koleksiyon -> React setter (bileşen doldurur); iyimser (anında) UI güncellemesi için.
+const COLL_SETTERS = {}
+const optimUpsert = (coll, d) => { const set = COLL_SETTERS[coll]; if (set) set((l) => { const i = l.findIndex((x) => x.id === d.id); if (i >= 0) { const n = l.slice(); n[i] = { ...n[i], ...d }; return n } return [d, ...l] }) }
+const optimDelete = (coll, id) => { const set = COLL_SETTERS[coll]; if (set) set((l) => l.filter((x) => x.id !== id)) }
+// Firestore imzalarıyla aynı — çağrı yerleri değişmeden sunucuya yazar + UI'ı anında günceller.
+const fsSet = (coll, id, data) => { const d = clean({ ...data, id }); optimUpsert(coll, d); return srv('set', POST({ coll, id, doc: d })) }
+const fsUpdate = (coll, id, patch) => { const p = clean(patch); optimUpsert(coll, { id, ...p }); return srv('merge', POST({ coll, id, patch: p })) }
+const fsSetMerge = fsUpdate
+const fsDelete = (coll, id) => { optimDelete(coll, id); return srv('del', POST({ coll, id })) }
 
 const loadUser = () => {
   try { return JSON.parse(localStorage.getItem('oscarspa.user') || 'null') } catch { return null }
@@ -44,36 +52,7 @@ const buildUser = (acc) => {
 const findAcc = (uname) =>
   mock.ACCOUNTS.find((a) => a.username.toLowerCase() === String(uname || '').trim().toLowerCase())
 
-// Hesap "ilk girişte şifre değiştir" işaretliyse ve henüz değiştirmediyse true.
-const mustChangeFor = async (acc) => {
-  if (!acc || !acc.mustChange) return false
-  if (!FIREBASE_ENABLED) return true
-  try { const s = await getDoc(doc(db, 'appusers', acc.username.toLowerCase())); return !(s.exists() && s.data().pwChanged) } catch { return false }
-}
-
-// Firestore 'appusers' roster'ından kullanıcı belgesini getir (ad/rol/terapist/aktiflik).
-// Giriş yapmış kullanıcı (Firebase Auth) için okunabilir; yoksa null.
-const rosterDoc = async (uname) => {
-  if (!FIREBASE_ENABLED) return null
-  try { const s = await getDoc(doc(db, 'appusers', String(uname || '').toLowerCase())); return s.exists() ? s.data() : null } catch { return null }
-}
-// Hesabı seed ACCOUNTS + roster birleşiminden çöz (roster seed'i ezer; yeni kullanıcı
-// yalnızca roster'da olabilir). active===false ise giriş engellenir.
-const resolveAccount = async (uname) => {
-  const id = String(uname || '').trim().toLowerCase()
-  if (!id) return null
-  const seed = findAcc(id)
-  const r = await rosterDoc(id)
-  if (!seed && !(r && r.role)) return null
-  return {
-    username: (seed && seed.username) || (r && r.username) || id,
-    name: (r && r.name) || (seed && seed.name) || id,
-    role: (r && r.role) || (seed && seed.role) || 'reception',
-    therapistId: ((r && r.therapistId !== undefined) ? r.therapistId : (seed ? seed.therapistId : null)) || null,
-    active: (r && r.active !== undefined) ? r.active : true,
-    mustChange: (seed && seed.mustChange) || (r && r.mustChange) || false,
-  }
-}
+// Giriş artık sunucudan doğrulanıyor; hesap bilgisi login yanıtında gelir.
 
 export function StoreProvider({ children }) {
   const [user, setUser] = useState(loadUser)      // oturum kalıcı
@@ -106,164 +85,89 @@ export function StoreProvider({ children }) {
   useEffect(() => { therapistsRef.current = therapists }, [therapists])
 
   const setTherapistPhone = useCallback(async (id, phone) => {
-    if (!FIREBASE_ENABLED) return { ok: false, error: 'Bulut kapalı' }
     try {
-      await setDoc(doc(db, 'therapistmeta', String(id)), clean({ id: String(id), phone: String(phone || '').trim() }), { merge: true })
+      await fsSetMerge('therapistmeta', String(id), { id: String(id), phone: String(phone || '').trim() })
       toast('WhatsApp numarası kaydedildi ✓')
       return { ok: true }
     } catch { toast('Numara kaydedilemedi', 'warn'); return { ok: false } }
   }, [toast])
 
-  // --- Auth (kullanıcı adı + şifre; Firebase Auth veya yerel) ---------------
+  // --- Giriş (kullanıcı adı + şifre; kendi sunucumuz doğrular) ---------------
   const login = useCallback(async (username, password) => {
     const uname = String(username || '').trim().toLowerCase()
-    if (FIREBASE_ENABLED) {
-      // Önce Firebase Auth ile doğrula (seed veya sonradan eklenen kullanıcı fark etmez)
-      try {
-        await signInWithEmailAndPassword(auth, uname + AUTH_EMAIL_SUFFIX, password)
-      } catch { return false }
-      // Hesap bilgisini (rol/ad/terapist/aktiflik) seed + roster'dan çöz
-      const acc = await resolveAccount(uname)
-      if (!acc) { try { await signOut(auth) } catch { /* no-op */ } return false }
-      if (acc.active === false) {
-        try { await signOut(auth) } catch { /* no-op */ }
-        toast('Hesabınız pasif — yöneticinize başvurun', 'warn')
-        return false
-      }
-      const u = buildUser(acc); u.needPwChange = await mustChangeFor(acc); setUser(u); persistUser(u)
+    try {
+      const d = await fetch(API + '?fn=login', POST({ u: uname, p: password })).then((r) => r.json()).catch(() => null)
+      if (!d || !d.ok || !d.token || !d.user) return false
+      setToken(d.token)
+      const u = buildUser(d.user); setUser(u); persistUser(u); setAuthUid(d.user.username || uname)
       return true
-    }
-    // yerel mod (demo şifreleri kod içinde)
-    const acc = findAcc(uname)
-    if (!acc || acc.password !== password) return false
-    const u = buildUser(acc); setUser(u); persistUser(u)
-    return true
-  }, [toast])
-
-  const logout = useCallback(() => {
-    setUser(null)
-    try { localStorage.removeItem('oscarspa.user') } catch { /* no-op */ }
-    if (FIREBASE_ENABLED) signOut(auth).catch(() => {})
+    } catch { return false }
   }, [])
 
-  // Şifre değiştir (ilk giriş zorunlu değişimi dahil). Firebase Auth parolasını günceller.
+  const logout = useCallback(() => {
+    setUser(null); setAuthUid(null); setToken('')
+    try { localStorage.removeItem('oscarspa.user') } catch { /* no-op */ }
+  }, [])
+
+  // Şifre değiştir (ilk giriş zorunlu değişimi dahil) — sunucuda.
   const changePassword = useCallback(async (newPassword) => {
     const np = String(newPassword || '')
-    if (np.length < 6) return { ok: false, error: 'Şifre en az 6 karakter olmalı' }
+    if (np.length < 4) return { ok: false, error: 'Şifre en az 4 karakter olmalı' }
     try {
-      if (FIREBASE_ENABLED && auth.currentUser) {
-        await updatePassword(auth.currentUser, np)
-        try { await setDoc(doc(db, 'appusers', String(user?.username || '').toLowerCase()), { pwChanged: true, at: Date.now() }) } catch { /* no-op */ }
-      }
+      const d = await srv('setpass', POST({ pass: np }))
+      if (!d || !d.ok) return { ok: false, error: 'Şifre değiştirilemedi' }
       setUser((u) => { if (!u) return u; const nu = { ...u, needPwChange: false }; persistUser(nu); return nu })
       toast('Şifre güncellendi ✓')
       return { ok: true }
-    } catch (e) {
-      const code = (e && e.code) ? String(e.code) : 'hata'
-      if (code.indexOf('requires-recent-login') >= 0) return { ok: false, error: 'Oturum eski — çıkıp tekrar giriş yapın' }
-      if (code.indexOf('weak-password') >= 0) return { ok: false, error: 'Şifre çok zayıf' }
-      return { ok: false, error: code }
-    }
-  }, [user, toast])
+    } catch { return { ok: false, error: 'Hata' } }
+  }, [toast])
 
   // Firebase oturumunu geri yükle / dinle
   useEffect(() => {
-    if (!FIREBASE_ENABLED) return
-    const unsub = onAuthStateChanged(auth, (fb) => {
-      if (fb && fb.email) {
-        setAuthUid(fb.uid)
-        const uname = fb.email.split('@')[0]
-        resolveAccount(uname).then((acc) => {
-          if (!acc) return
-          if (acc.active === false) { signOut(auth).catch(() => {}); return }
-          const u = buildUser(acc); setUser(u); persistUser(u)
-          mustChangeFor(acc).then((need) => setUser((cur) => {
-            if (!cur || String(cur.username).toLowerCase() !== String(acc.username).toLowerCase()) return cur
-            const nu = { ...cur, needPwChange: need }; persistUser(nu); return nu
-          }))
-        })
-      } else {
-        setAuthUid(null); setUser(null)
-        try { localStorage.removeItem('oscarspa.user') } catch { /* no-op */ }
-      }
-    })
-    return unsub
+    const su = loadUser()
+    if (su && TOKEN) { setUser(su); setAuthUid(su.username || '1') }
   }, [])
 
-  // Otelotomasyon panelinden gömülü açıldıysa: panel ana anahtarıyla otomatik Firebase girişi.
-  // Kimlik client'ta değil; aynı-origin /menu/api.php'den (yalnızca panel anahtarıyla) alınır.
+  // İyimser (anında) UI güncellemesi için koleksiyon setter'larını kaydet
   useEffect(() => {
-    if (!FIREBASE_ENABLED) return
-    let done = false
-    const inFrame = () => { try { return window.self !== window.top } catch { return true } }
-    const embedded = () => { try { return inFrame() && !!localStorage.getItem('mgrKey') && localStorage.getItem('hubAuth') === '1' } catch { return false } }
-    const t = setTimeout(async () => {
-      if (done) return
-      if (auth.currentUser) return          // mevcut oturum geri yüklendi
-      if (!embedded()) return               // yalnızca panel içinden
-      try {
-        const key = localStorage.getItem('mgrKey') || ''
-        const r = await fetch('/menu/api.php?fn=spacred', { headers: { 'X-Staff-Key': key } })
-        const j = await r.json()
-        if (j && j.ok && j.email && j.pass && !auth.currentUser) {
-          done = true
-          await signInWithEmailAndPassword(auth, j.email, j.pass)
-        }
-      } catch { /* sessiz: normal giriş ekranı kalır */ }
-    }, 1400)
-    return () => clearTimeout(t)
+    COLL_SETTERS.guests = setGuests
+    COLL_SETTERS.appointments = setAppointments
+    COLL_SETTERS.packages = setPackages
+    COLL_SETTERS.sales = setSales
+    COLL_SETTERS.commissions = setCommissions
+    COLL_SETTERS.therapistmeta = setTherapistMeta
   }, [])
 
-  // Firestore canlı dinleyiciler (giriş yapıldıktan sonra)
+  // Sunucudan tüm veriyi çek + 8 sn'de bir / odakta yenile (cihazlar arası ortak veri)
   useEffect(() => {
-    if (!FIREBASE_ENABLED || !authUid) return
+    if (!authUid) return
+    let alive = true
     const byTime = (a, b) => String(a.time || '').localeCompare(String(b.time || ''))
     const byNewest = (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
-    const errH = (coll) => (err) => console.warn('[OscarSpa] veri dinleme hatası:', coll, err?.code || err)
-    const sub = (coll, setter, sortFn) => onSnapshot(
-      collection(db, coll),
-      (snap) => {
-        let rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-        if (sortFn) rows = rows.sort(sortFn)
-        setter(rows)
-      },
-      errH(coll),
-    )
-
-    // Randevular: ayrıca terapiste "yeni/atanan randevu" bildirimi (ücretsiz,
-    // cihaz açık/arka plandayken kendi telefonunda görünür — canlı veriden algılanır)
-    const myTherapistId = user?.therapistId || null
-    const myName = user?.name || ''
-    const seen = new Map()   // apptId -> therapistId (aynı bildirimi tekrarlamamak için)
-    let apptFirst = true
-    const unsubAppt = onSnapshot(collection(db, 'appointments'), (snap) => {
-      setAppointments(snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byTime))
-      if (myTherapistId) {
-        snap.docs.forEach((d) => {
-          const a = d.data()
-          const prev = seen.get(d.id)
-          const nowMine = a.therapistId === myTherapistId && !a.freeHammam && a.status !== 'done' && a.status !== 'paid'
-          // yalnızca bana YENİ atanınca (ilk yükleme ve kendi yazdıklarım hariç)
-          if (!apptFirst && nowMine && prev !== myTherapistId && !d.metadata.hasPendingWrites) {
-            notifyAssignment({ therapist: myName, service: a.service, time: a.time, guest: a.guest })
-          }
-          seen.set(d.id, a.therapistId || null)
-        })
-      }
-      apptFirst = false
-    }, errH('appointments'))
-
-    const unsubs = [
-      unsubAppt,
-      sub('guests', setGuests, byNewest),
-      sub('packages', setPackages, byNewest),
-      sub('sales', setSales, byNewest),
-      sub('commissions', setCommissions, byNewest),
-      sub('appusers', setAppUsers),
-      sub('therapistmeta', setTherapistMeta),
-    ]
-    return () => unsubs.forEach((u) => u())
-  }, [authUid, user?.therapistId, user?.name])
+    const apply = (data) => {
+      if (!data) return
+      setAppointments((data.appointments || []).slice().sort(byTime))
+      setGuests((data.guests || []).slice().sort(byNewest))
+      setPackages((data.packages || []).slice().sort(byNewest))
+      setSales((data.sales || []).slice().sort(byNewest))
+      setCommissions((data.commissions || []).slice().sort(byNewest))
+      setAppUsers(data.appusers || [])
+      setTherapistMeta(data.therapistmeta || [])
+    }
+    const pull = async () => {
+      try {
+        const d = await srv('pull')
+        if (!alive) return
+        if (d && d.ok) apply(d.data)
+        else if (d && d.error === 'unauthorized') { setToken(''); setAuthUid(null); setUser(null); try { localStorage.removeItem('oscarspa.user') } catch { /* no-op */ } }
+      } catch { /* sessiz: ağ hatası */ }
+    }
+    pull()
+    const id = setInterval(pull, 8000)
+    const onVis = () => { if (document.visibilityState === 'visible') pull() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { alive = false; clearInterval(id); document.removeEventListener('visibilitychange', onVis) }
+  }, [authUid])
 
   // Merkez yönetim panosuna bugünkü SPA cirosunu gönder (oscar-spa kendi verisinden hesaplar; aynı origin /menu)
   const salesRef = useRef(sales)
@@ -640,33 +544,26 @@ export function StoreProvider({ children }) {
   }, [appUsers])
 
   const spaAddUser = useCallback(async ({ username, name, role, therapistId, password }) => {
-    if (!FIREBASE_ENABLED) return { ok: false, error: 'Bulut kapalı' }
     const uname = String(username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
     if (!uname) return { ok: false, error: 'Kullanıcı adı gerekli' }
     if (!name || !name.trim()) return { ok: false, error: 'Ad Soyad gerekli' }
     if (!mock.ROLES.find((r) => r.id === role)) return { ok: false, error: 'Geçersiz rol' }
-    if (String(password || '').length < 6) return { ok: false, error: 'Şifre en az 6 karakter olmalı' }
-    if (findAcc(uname) || appUsers.find((u) => String(u.username || u.id || '').toLowerCase() === uname && u.role)) {
+    if (String(password || '').length < 4) return { ok: false, error: 'Şifre en az 4 karakter olmalı' }
+    if (appUsers.find((u) => String(u.username || u.id || '').toLowerCase() === uname && u.role)) {
       return { ok: false, error: 'Bu kullanıcı adı zaten var' }
     }
-    const su = await signUpAuthUser(uname, password)
-    if (!su.ok) return { ok: false, error: su.error === 'EMAIL_EXISTS' ? 'Bu kullanıcı adı zaten kayıtlı' : su.error }
     try {
-      await setDoc(doc(db, 'appusers', uname), clean({
-        username: uname, name: name.trim(), role,
-        therapistId: role === 'therapist' ? (therapistId || null) : null,
-        active: true, createdAt: Date.now(),
-      }), { merge: true })
+      const d = await srv('saveuser', POST({ username: uname, name: name.trim(), role, therapistId: role === 'therapist' ? (therapistId || null) : null, active: true, pass: password }))
+      if (!d || !d.ok) return { ok: false, error: (d && d.error === 'yetki') ? 'Yetkiniz yok' : 'Kayıt yazılamadı' }
       toast('Kullanıcı eklendi: ' + name.trim())
       return { ok: true }
     } catch { return { ok: false, error: 'Kayıt yazılamadı' } }
   }, [appUsers, toast])
 
   const spaUpdateUser = useCallback(async (username, patch) => {
-    if (!FIREBASE_ENABLED) return { ok: false, error: 'Bulut kapalı' }
     const uname = String(username || '').trim().toLowerCase()
     if (!uname) return { ok: false, error: 'Kullanıcı yok' }
-    try { await setDoc(doc(db, 'appusers', uname), clean(patch), { merge: true }); return { ok: true } }
+    try { const d = await srv('saveuser', POST({ username: uname, ...clean(patch) })); return (d && d.ok) ? { ok: true } : { ok: false, error: 'Güncellenemedi' } }
     catch { return { ok: false, error: 'Güncellenemedi' } }
   }, [])
 
@@ -680,38 +577,23 @@ export function StoreProvider({ children }) {
   // Yönetici: başka kullanıcıya yeni şifre ver (Cloud Function — admin yetkisi gerekir).
   // Fonksiyon dağıtılmamışsa anlaşılır bir mesaj döner (kurulum: deploy-functions.yml).
   const spaResetPassword = useCallback(async (username, password) => {
-    if (!FIREBASE_ENABLED || !functions) return { ok: false, error: 'Bulut kapalı' }
-    if (String(password || '').length < 6) return { ok: false, error: 'Şifre en az 6 karakter olmalı' }
+    if (String(password || '').length < 4) return { ok: false, error: 'Şifre en az 4 karakter olmalı' }
     try {
-      const call = httpsCallable(functions, 'adminSetUserPassword')
-      await call({ username: String(username).toLowerCase(), password: String(password) })
+      const d = await srv('saveuser', POST({ username: String(username).toLowerCase(), pass: String(password) }))
+      if (!d || !d.ok) return { ok: false, error: (d && d.error === 'yetki') ? 'Bu işlem için yönetici (owner/manager) yetkisi gerekli' : 'Şifre güncellenemedi' }
       toast('Şifre güncellendi ✓')
       return { ok: true }
-    } catch (e) {
-      const code = (e && e.code) ? String(e.code) : ''
-      if (code.indexOf('not-found') >= 0 || code.indexOf('internal') >= 0 || code.indexOf('unavailable') >= 0) {
-        return { ok: false, error: 'Şifre sıfırlama sunucu kurulumu gerektiriyor (tek seferlik). Ayrıntı için yöneticiye danışın.', setup: true }
-      }
-      if (code.indexOf('permission-denied') >= 0) return { ok: false, error: 'Bu işlem için yönetici (owner) yetkisi gerekli' }
-      return { ok: false, error: (e && e.message) || 'Şifre güncellenemedi' }
-    }
+    } catch { return { ok: false, error: 'Şifre güncellenemedi' } }
   }, [toast])
 
-  // Yönetici: kullanıcıyı tamamen sil (Auth + roster) — Cloud Function.
+  // Yönetici: kullanıcıyı tamamen sil (owner).
   const spaDeleteUser = useCallback(async (username) => {
-    if (!FIREBASE_ENABLED || !functions) return { ok: false, error: 'Bulut kapalı' }
     try {
-      const call = httpsCallable(functions, 'adminDeleteUser')
-      await call({ username: String(username).toLowerCase() })
+      const d = await srv('deluser', POST({ username: String(username).toLowerCase() }))
+      if (!d || !d.ok) return { ok: false, error: (d && d.error === 'yetki') ? 'Silme için owner yetkisi gerekli' : 'Silinemedi' }
       toast('Kullanıcı silindi ✓')
       return { ok: true }
-    } catch (e) {
-      const code = (e && e.code) ? String(e.code) : ''
-      if (code.indexOf('not-found') >= 0 || code.indexOf('internal') >= 0 || code.indexOf('unavailable') >= 0) {
-        return { ok: false, error: 'Kalıcı silme sunucu kurulumu gerektiriyor; şimdilik “Pasif yap” ile giriş engellenir.', setup: true }
-      }
-      return { ok: false, error: (e && e.message) || 'Silinemedi' }
-    }
+    } catch { return { ok: false, error: 'Silinemedi' } }
   }, [toast])
 
   const value = {
