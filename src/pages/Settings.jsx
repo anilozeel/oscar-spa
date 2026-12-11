@@ -18,7 +18,8 @@ function Toggle({ on, onChange }) {
 
 export default function Settings() {
   const { ROLES, toast, exportBackup, importBackup, wipeHistory, wipeAll, guests, appointments, packages, sales,
-    user, therapists, FIREBASE_ENABLED, spaUsers, spaAddUser, spaUpdateUser, spaSetUserActive, spaResetPassword, spaDeleteUser, changePassword, setTherapistPhone } = useStore()
+    user, therapists, FIREBASE_ENABLED, spaUsers, spaAddUser, spaUpdateUser, spaSetUserActive, spaResetPassword, spaDeleteUser, changePassword, setTherapistPhone,
+    spaResendElektra } = useStore()
   const [waPhones, setWaPhones] = useState({})
   const [waSaving, setWaSaving] = useState('')
   const saveWaPhone = async (id, val) => { setWaSaving(id); await setTherapistPhone(id, val); setWaSaving('') }
@@ -63,6 +64,13 @@ export default function Settings() {
   const fileRef = useRef(null)
   const [elk, setElk] = useState(null)
   const [elkBusy, setElkBusy] = useState(false)
+  const [elkResendBusy, setElkResendBusy] = useState(false)
+  // Elektra'ya gidememiş (bekleyen) peşin satış sayısı
+  const elkPending = (sales || []).filter((s) => s && Number(s.amount) > 0 && ['cash', 'card', 'transfer'].includes(s.payType) && (!s.elektra || (s.elektra.ok !== true && !s.elektra.skip))).length
+  const onElkResend = async () => {
+    setElkResendBusy(true)
+    try { await spaResendElektra() } finally { setElkResendBusy(false) }
+  }
   const onElkDiscover = async () => {
     setElkBusy(true)
     const r = await spaElektraDiscover()
@@ -219,7 +227,17 @@ export default function Settings() {
           Ödeme alınınca (Nakit / Kredi Kartı / Havale) adisyon otomatik olarak Elektra'da <b>Oscar Spa</b> folyosuna işlenir
           (harcama + ödeme). Aşağıdaki buton, Elektra'daki folyo ve ödeme kodlarının doğru çözüldüğünü kontrol eder.
         </div>
-        <Button icon="pms" variant="ghost" disabled={elkBusy} onClick={onElkDiscover}>{elkBusy ? 'Kontrol ediliyor…' : 'Elektra Kodlarını Kontrol Et'}</Button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button icon="pms" variant="ghost" disabled={elkBusy} onClick={onElkDiscover}>{elkBusy ? 'Kontrol ediliyor…' : 'Elektra Kodlarını Kontrol Et'}</Button>
+          <Button icon="refresh" variant={elkPending > 0 ? 'primary' : 'ghost'} disabled={elkResendBusy || elkPending === 0} onClick={onElkResend}>
+            {elkResendBusy ? 'Gönderiliyor…' : (elkPending > 0 ? `Elektra'ya Tekrar Gönder (${elkPending})` : 'Elektra: tümü gönderildi ✓')}
+          </Button>
+        </div>
+        {elkPending > 0 && (
+          <div className="muted small" style={{ marginTop: 8, color: 'var(--warn, #b45309)' }}>
+            ⚠️ {elkPending} satış Elektra'ya gönderilememiş (Elektra o an yavaş/kapalı olmuş olabilir). Yukarıdaki butonla hepsini tekrar gönderebilirsiniz.
+          </div>
+        )}
         {elk && elk.ok && elk.resolved && (
           <div className="card" style={{ background: 'var(--surface-2)', marginTop: 12, fontSize: 13 }}>
             <div className="kv"><span className="k">Oscar Spa folyo (RESID)</span><span className="v">{elk.resolved.spa_resid || '—'}</span></div>

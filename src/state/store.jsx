@@ -336,6 +336,9 @@ export function StoreProvider({ children }) {
     const therapist = mock.therapists.find((t) => t.id === therapistId)
     const commissionUsd = isFree ? 0 : mock.commissionFor(effType)
 
+    // Bu satış Elektra'ya gitmeli mi? (Sadece peşin Nakit/Kredi/Havale, tutar>0, pakete/ücretsiz değil)
+    const needsElk = !fromPackage && !isFree && payType !== 'folio' && amount > 0 && ['cash', 'card', 'transfer'].includes(payType)
+
     const sale = {
       id: uid(), no: 'SP-' + Math.floor(1000 + Math.random() * 9000),
       apptId: appt.id, guest: appt.guest, roomNo: roomNo || '',
@@ -343,6 +346,8 @@ export function StoreProvider({ children }) {
       therapist: isFree ? '—' : (therapist?.name || appt.therapist || '—'),
       therapistId: isFree ? null : therapistId,
       payType, commissionUsd, date: ymd(), archived: true, createdAt: Date.now(),
+      // Elektra gönderim durumu: beklemede olanlar "tekrar gönder" ile kurtarılabilir.
+      elektra: needsElk ? { ok: false, pending: true } : { ok: true, skip: true },
     }
     const commission = (!isFree && commissionUsd > 0)
       ? { id: uid(), saleId: sale.id, therapistId, therapist: therapist?.name || '', type: effType, usd: commissionUsd, paid: false, date: ymd(), createdAt: Date.now() }
@@ -384,24 +389,50 @@ export function StoreProvider({ children }) {
     }
     if (fromPackage && packageId) usePackageSession(packageId)
 
-    // Elektra: peşin spa satışını Oscar Spa folyosuna işle — her durumda sonuç göster
-    if (!fromPackage && !isFree && payType !== 'folio') {
-      if (!(amount > 0)) {
-        toast('⚠️ Elektra: tutar 0 — gönderilmedi', 'warn')
-      } else {
-        toast('Elektra: Oscar Spa folyosuna gönderiliyor…')
-        postSpaElektra({ amount, service: serviceName, pm: payType, guest: appt.guest })
-          .then((r) => {
-            if (r && r.ok) toast('✅ Elektra: Oscar Spa folyosuna gönderildi')
-            else toast('⚠️ Elektra: gönderilemedi — ' + (r.error || r.detail || 'bağlantı'), 'warn')
-          })
-          .catch(() => toast('⚠️ Elektra: bağlantı hatası', 'warn'))
-      }
+    // Elektra: peşin spa satışını Oscar Spa folyosuna işle — SONUÇ satışa kaydedilir
+    // (başarısızsa "pending" kalır, Ayarlar'dan "tekrar gönder" ile kurtarılır → ödeme kaybolmaz).
+    if (needsElk) {
+      toast('Elektra: Oscar Spa folyosuna gönderiliyor…')
+      postSpaElektra({ amount, service: serviceName, pm: payType, guest: appt.guest })
+        .then((r) => {
+          if (r && r.ok) {
+            toast('✅ Elektra: Oscar Spa folyosuna gönderildi')
+            if (FIREBASE_ENABLED) fsUpdate('sales', sale.id, { elektra: { ok: true, at: Date.now() } }).catch(() => {})
+          } else {
+            const err = (r && (r.error || r.detail)) || 'bağlantı'
+            toast('⚠️ Elektra: gönderilemedi — ' + err + ' (Ayarlar’dan tekrar gönderebilirsiniz)', 'warn')
+            if (FIREBASE_ENABLED) fsUpdate('sales', sale.id, { elektra: { ok: false, pending: true, error: String(err), at: Date.now() } }).catch(() => {})
+          }
+        })
+        .catch(() => {
+          toast('⚠️ Elektra: bağlantı hatası (Ayarlar’dan tekrar gönderebilirsiniz)', 'warn')
+          if (FIREBASE_ENABLED) fsUpdate('sales', sale.id, { elektra: { ok: false, pending: true, error: 'network', at: Date.now() } }).catch(() => {})
+        })
     }
 
     // Başarı/başarısızlık bildirimi yukarıda (yazımın gerçek sonucuna göre) verildi.
     return sale
   }, [toast, usePackageSession])
+
+  // Elektra'ya gidememiş (pending) peşin satışları yeniden gönder — tek tuş kurtarma.
+  // Elektra o an yavaş/kapalı olduysa ödemeler kaybolmaz; sonradan buradan gönderilir.
+  const spaResendElektra = useCallback(async () => {
+    const PM = { cash: 1, card: 1, transfer: 1 }
+    const pend = (salesRef.current || []).filter((s) =>
+      s && Number(s.amount) > 0 && PM[s.payType] && (!s.elektra || (s.elektra.ok !== true && !s.elektra.skip)))
+    if (!pend.length) { toast('Elektra: bekleyen satış yok — hepsi gönderilmiş ✅'); return { total: 0, sent: 0 } }
+    toast(`Elektra: ${pend.length} bekleyen satış gönderiliyor…`)
+    let sent = 0
+    for (const s of pend) {
+      try {
+        const r = await postSpaElektra({ amount: s.amount, service: s.service || 'Spa', pm: s.payType, guest: s.guest || '' })
+        if (r && r.ok) { sent++; if (FIREBASE_ENABLED) await fsUpdate('sales', s.id, { elektra: { ok: true, at: Date.now(), resent: true } }).catch(() => {}) }
+        else if (FIREBASE_ENABLED) await fsUpdate('sales', s.id, { elektra: { ok: false, pending: true, error: String((r && (r.error || r.detail)) || 'bağlantı'), at: Date.now() } }).catch(() => {})
+      } catch { /* bir sonrakine geç */ }
+    }
+    toast(sent === pend.length ? `✅ Elektra: ${sent} satış gönderildi` : `Elektra: ${sent}/${pend.length} gönderildi — kalanlar tekrar denenebilir`, sent === pend.length ? 'ok' : 'warn')
+    return { total: pend.length, sent }
+  }, [toast])
 
   // --- Hizmet & paket ekleme -----------------------------------------------
   const addService = useCallback((data) => {
@@ -604,6 +635,7 @@ export function StoreProvider({ children }) {
     therapists, setTherapistPhone,
     spaUsers, spaAddUser, spaUpdateUser, spaSetUserActive, spaResetPassword, spaDeleteUser,
     appointments, visibleAppointments, addAppointment, cancelAppointment, updateAppointment, findConflict, closeTicket,
+    spaResendElektra,
     services, addService,
     packages, addPackage, activePackageFor,
     guests, addGuest,
